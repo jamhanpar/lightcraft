@@ -210,7 +210,6 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         filmstrip(app, ui, Rect::from_min_max(pos2(full.left(), canvas.bottom()), full.max), full.height());
     }
     let Some(id) = app.session.active() else {
-        look_ahead::clear(app);
         show_no_photo(app, ui, canvas);
         return;
     };
@@ -1271,6 +1270,10 @@ fn general_route(right: RightPanel, tool: &str) -> bool {
 /// Route the pointer to the right panel's tool on the photo, or to the general interactions.
 fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, tv: &ToolView, v: &Views) {
     let (map, d) = (tv.map, tv.d);
+    if app.ui.cancel_stale_grading_pick(&app.session) {
+        point_pick::forget_focus(ui);
+        return;
+    }
     if !general_route(tv.right, &app.ui.tool) {
         // the Masking panel's eyedropper has ended: its button gets the focus back
         if tv.right == RightPanel::Masking {
@@ -1808,6 +1811,10 @@ fn paint_badge(p: &egui::Painter, bg: Rect, g: std::sync::Arc<egui::Galley>) {
 
 /// No photo is active: the empty-library message if the library is empty, else "No photo selected".
 fn show_no_photo(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect) {
+    if app.ui.cancel_stale_grading_pick(&app.session) {
+        point_pick::forget_focus(ui);
+    }
+    look_ahead::clear(app);
     // on the chosen Loupe Background, in text that reads on it
     let t = background_text(app, &Tokens::get(ui.ctx()));
     if super::empty_library::shown(&app.session) {
@@ -2019,6 +2026,15 @@ pub(crate) fn all_masks_showable(d: &DevelopSettings, busy: bool) -> bool {
     d.masks.iter().any(|m| m.visible && !m.components.is_empty()) && !(busy && d.masks.iter().any(|m| m.visible && ai_unfinished(m)))
 }
 
+/// A temporary range preview belongs only to the original sample and slider interaction.
+fn preview_point_color(app: &LightcraftApp) -> bool {
+    let Some((index, drag)) = &app.ui.point_color_drag else { return false };
+    app.ui.alt_held
+        && *index == app.ui.point_color
+        && super::edit::captured_slider_is_live(app, drag)
+        && app.session.interaction.as_ref().is_some_and(|edit| Some(edit.photo) == app.session.active())
+}
+
 /// The diagnostic overlay the loupe shows (an Alt-drag preview, the selected mask, Point Color's
 /// visualized range, Visualize Spots, the clipping warnings).
 pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcraft_pipeline::Overlay {
@@ -2065,11 +2081,11 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings) -> lightcra
     let edit = app.ui.right == RightPanel::Edit;
     // (a B&W photo's mixer shows its B&W mix, not Point Color)
     if edit
-        && app.ui.point_color_visualize
         && app.ui.flyout_open("mixer")
         && app.ui.mixer_tab == "point"
         && !crate::is_bw(d)
         && app.ui.point_color < d.point_colors.len()
+        && (app.ui.point_color_visualize || preview_point_color(app))
     {
         return Overlay::PointColorRange(app.ui.point_color as u8);
     }
@@ -2090,7 +2106,7 @@ fn general_cursor(app: &LightcraftApp, ui: &egui::Ui, resp: &egui::Response, img
         return;
     }
     let cursor = match app.ui.tool.as_str() {
-        "wbPicker" | "mixerPicker" | "colorRange" | "pointColor" | "maskPointColor" | "negBase" | "negGray" => egui::CursorIcon::Crosshair,
+        tool if point_pick::is_picker(tool) || tool == "colorRange" => egui::CursorIcon::Crosshair,
         tool if tool.starts_with("tat:") => egui::CursorIcon::ResizeVertical,
         _ if img.width() > canvas.width() + 1.0 || img.height() > canvas.height() + 1.0 => {
             if resp.dragged() {
